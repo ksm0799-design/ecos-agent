@@ -229,6 +229,23 @@ issues에는 문제가 된 문장을 인용하고, 무엇이 왜 틀렸는지 �
 문체나 표현 취향은 지적하지 않는다. 사실과 규칙 위반만 지적한다."""
 
 
+async def review_draft(reviewer_model, base_month: str, facts: list[str], draft: str) -> ReviewResult:
+    """보고서 초안을 확정 수치와 대조해 검토합니다. (그래프 밖에서도 테스트할 수 있게 독립 함수로 분리)
+
+    Args:
+        reviewer_model: ReviewResult 형식으로 답하도록 묶인 LLM
+        base_month: 기준월 'YYYYMM'
+        facts: 확정 수치 문장 리스트
+        draft: 검토할 보고서 초안
+    """
+    user_msg = (
+        f"[기준월] {_fmt_month(base_month)}\n\n"
+        f"[확정 수치]\n" + "\n".join(facts) +
+        f"\n\n[보고서 초안]\n{draft}"
+    )
+    return await reviewer_model.ainvoke([("system", REVIEWER_SYSTEM), ("human", user_msg)])
+
+
 # ─────────────────────────────────────────────
 # 4. 그래프 만들기
 # ─────────────────────────────────────────────
@@ -269,14 +286,10 @@ def build_graph(tools: dict, model: ChatAnthropic):
         return {"draft": _message_text(response)}
 
     # ── 노드 3: 검토 (reviewer) ──
+    # 실제 검토는 review_draft가 하고, 노드는 결과를 상태에 반영만 합니다
     async def review(state: ReportState) -> ReportState:
-        user_msg = (
-            f"[기준월] {_fmt_month(state['base_month'])}\n\n"
-            f"[확정 수치]\n" + "\n".join(state["facts"]) +
-            f"\n\n[보고서 초안]\n{state['draft']}"
-        )
-        result: ReviewResult = await reviewer_model.ainvoke(
-            [("system", REVIEWER_SYSTEM), ("human", user_msg)]
+        result = await review_draft(
+            reviewer_model, state["base_month"], state["facts"], state["draft"]
         )
         return {
             "review_passed": result.passed,
