@@ -7,7 +7,7 @@ httpx.get을 가짜 함수로 바꿔서 네트워크 장애·키 오류 상황�
 import httpx
 import pytest
 
-import ecos_client
+from mcp_server import ecos_client
 
 FAKE_KEY = "SECRETKEY123"
 FAKE_URL = f"https://ecos.bok.or.kr/api/StatisticSearch/{FAKE_KEY}/json/kr/1/10"

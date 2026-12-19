@@ -60,7 +60,7 @@ INDICATORS: dict[str, Indicator] = {ind.id: ind for ind in _INDICATOR_LIST}
 # 테스트: 7개 지표를 모두 조회해서 정상인지, 최신 시점이 언제인지 확인
 # ─────────────────────────────────────────────
 if __name__ == "__main__":
-    from ecos_client import fetch_values
+    from mcp_server.ecos_client import fetch_values
 
     for ind in INDICATORS.values():
         values = fetch_values(ind.stat_code, ind.item_codes, "M", "202601", "202611")

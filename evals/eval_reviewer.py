@@ -16,8 +16,8 @@ import asyncio
 from dotenv import load_dotenv
 from langchain_anthropic import ChatAnthropic
 
-from agent import MODEL_NAME
-from report_graph import ReviewResult, review_draft
+from agent.simple_agent import MODEL_NAME
+from agent.report_graph import ReviewResult, review_draft
 
 load_dotenv()
 

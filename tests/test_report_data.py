@@ -5,8 +5,8 @@ ECOS를 부르지 않도록 fetch_values / latest_month 자리에 가짜 함수�
 
 import pytest
 
-import report_data
-from indicators import INDICATORS
+from mcp_server import report_data
+from mcp_server.indicators import INDICATORS
 
 
 # ─────────────────────────────────────────────

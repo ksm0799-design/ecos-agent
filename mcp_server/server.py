@@ -14,11 +14,21 @@ ECOS 금융지표 보고서 에이전트가 사용할 MCP 서버 (도구 계층)
 """
 
 import logging
+import sys
+from pathlib import Path
 
 from mcp.server import MCPServer
 
-import report_data
-from indicators import INDICATORS
+# 이 파일은 'mcp run mcp_server/server.py'처럼 파일 경로로 직접 실행됩니다.
+# 이때 파이썬은 프로젝트 폴더(ecos-agent)를 import 경로에 넣어주지 않으므로,
+# 'from mcp_server import ...' 형태의 불러오기가 되도록 프로젝트 폴더를 직접 추가합니다.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+# 경로를 추가한 '다음에' 불러와야 하므로 위치가 여기여야 합니다
+from mcp_server import report_data             # noqa: E402
+from mcp_server.indicators import INDICATORS   # noqa: E402
 
 # 서버 로그는 표준 오류(stderr)로 출력됩니다 (표준 출력은 MCP 통신 전용)
 logging.basicConfig(level=logging.INFO)

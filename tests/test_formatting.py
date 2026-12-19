@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from report_graph import _fmt_change, _fmt_value, _num, format_fact, parse_tool_result
+from agent.report_graph import _fmt_change, _fmt_value, _num, format_fact, parse_tool_result
 
 
 @pytest.mark.parametrize("value, expected", [(0.10, "0.1"), (0.25, "0.25"), (0.50, "0.5"), (-0.2, "0.2")])

@@ -27,8 +27,8 @@ from langchain_anthropic import ChatAnthropic
 # (ChatAnthropic이 이 이름의 환경변수에서 자동으로 키를 찾습니다)
 load_dotenv()
 
-# 이 파일이 있는 폴더 (= ecos-agent 프로젝트 폴더)
-BASE_DIR = Path(__file__).resolve().parent
+# 프로젝트 폴더 (= ecos-agent). 이 파일은 agent 폴더 안에 있으므로 한 단계 위
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # 사용할 Claude 모델
 # Sonnet: 성능과 비용의 균형이 좋아서 개발·테스트용으로 적당합니다
@@ -52,7 +52,7 @@ def build_mcp_config() -> dict:
             # "ecos"는 이 서버를 부르는 이름 (여러 서버를 연결할 때 구분용)
             "ecos": {
                 "command": mcp_cli,
-                "args": ["run", str(BASE_DIR / "server.py")],
+                "args": ["run", str(PROJECT_ROOT / "mcp_server" / "server.py")],
                 # transport를 따로 적지 않으면 command가 있으니 stdio로 자동 판단합니다
             }
         }
@@ -107,8 +107,8 @@ async def run_agent(question: str) -> None:
 
 if __name__ == "__main__":
     # 실행 예)
-    #   python agent.py tools   → 도구 목록만 확인
-    #   python agent.py         → 기본 질문으로 에이전트 실행
+    #   python -m agent.simple_agent tools   → 도구 목록만 확인
+    #   python -m agent.simple_agent         → 기본 질문으로 에이전트 실행
     if len(sys.argv) > 1 and sys.argv[1] == "tools":
         asyncio.run(show_tools())
     else:

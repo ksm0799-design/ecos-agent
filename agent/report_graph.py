@@ -27,7 +27,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 # 4일차에 만든 MCP 서버 실행 설정을 그대로 재사용합니다
-from agent import MODEL_NAME, build_mcp_config
+from agent.simple_agent import MODEL_NAME, build_mcp_config
 
 load_dotenv()
 
@@ -382,7 +382,7 @@ async def main(mode: str) -> None:
 
 
 if __name__ == "__main__":
-    # python report_graph.py graph  → 그래프 구조만 확인 (비용 없음)
-    # python report_graph.py collect → 수집 속도 비교 (비용 없음)
-    # python report_graph.py        → 보고서 생성 실행
+    # python -m agent.report_graph graph   → 그래프 구조만 확인 (비용 없음)
+    # python -m agent.report_graph collect → 수집 속도 비교 (비용 없음)
+    # python -m agent.report_graph         → 보고서 생성 실행
     asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "run"))

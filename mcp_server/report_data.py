@@ -11,8 +11,8 @@ report_data.py
 
 from datetime import date
 
-from ecos_client import fetch_values
-from indicators import INDICATORS, Indicator
+from mcp_server.ecos_client import fetch_values
+from mcp_server.indicators import INDICATORS, Indicator
 
 
 # ─────────────────────────────────────────────
