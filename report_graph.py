@@ -17,6 +17,7 @@ report_graph.py
 import asyncio
 import json
 import sys
+import time
 from typing import TypedDict
 
 from dotenv import load_dotenv
@@ -138,6 +139,63 @@ def _message_text(message) -> str:
 
 
 # ─────────────────────────────────────────────
+# 2-1. 데이터 수집 (그래프 밖의 독립 함수)
+# ─────────────────────────────────────────────
+# 그래프 노드 안에 두지 않고 따로 뺀 이유:
+#   - LLM 없이 수집만 실행해서 속도를 측정하거나 테스트할 수 있게 하려고
+#   - 그래프 노드(collect_data)는 이 함수를 호출만 합니다
+async def collect_facts(tools: dict, concurrent: bool = True) -> dict:
+    """MCP 도구로 기준월과 지표 스냅샷을 모아 '확정 수치' 문장으로 만듭니다.
+
+    Args:
+        tools: {도구 이름: MCP 도구}
+        concurrent: True면 서로 독립적인 조회를 동시에(asyncio.gather), False면 하나씩 순서대로
+
+    Returns:
+        {"base_month": 기준월, "facts": 확정 수치 문장 리스트, "elapsed": 걸린 시간(초)}
+    """
+    start = time.perf_counter()  # 시간 측정 시작
+
+    # ── 1단계: 기준월과 지표 목록 ──
+    # 두 조회는 서로의 결과가 필요 없으므로 동시에 요청할 수 있습니다
+    if concurrent:
+        base_raw, indicators_raw = await asyncio.gather(
+            tools["find_common_base_month"].ainvoke({}),
+            tools["list_indicators"].ainvoke({}),
+        )
+    else:
+        base_raw = await tools["find_common_base_month"].ainvoke({})
+        indicators_raw = await tools["list_indicators"].ainvoke({})
+
+    base = parse_tool_result(base_raw)
+    if "error" in base:
+        raise RuntimeError(f"기준월을 정할 수 없습니다: {base}")
+    base_month = base["base_month"]
+    indicators = parse_tool_result(indicators_raw)
+
+    # ── 2단계: 지표별 스냅샷 ──
+    # 기준월이 있어야 조회할 수 있으므로 1단계가 끝난 뒤에 실행합니다 (의존 관계는 순서대로)
+    async def fetch_snapshot(ind: dict) -> dict:
+        raw = await tools["get_indicator_snapshot"].ainvoke(
+            {"indicator_id": ind["indicator_id"], "base_month": base_month}
+        )
+        return parse_tool_result(raw)
+
+    if concurrent:
+        # 7개 조회는 서로 독립적이므로 동시에 요청
+        # gather는 결과를 '요청한 순서대로' 돌려주므로 지표 순서가 섞이지 않습니다
+        snapshots = await asyncio.gather(*(fetch_snapshot(ind) for ind in indicators))
+    else:
+        snapshots = [await fetch_snapshot(ind) for ind in indicators]
+
+    return {
+        "base_month": base_month,
+        "facts": [format_fact(snap) for snap in snapshots],
+        "elapsed": time.perf_counter() - start,  # 시간 측정 끝
+    }
+
+
+# ─────────────────────────────────────────────
 # 3. 프롬프트
 # ─────────────────────────────────────────────
 GENERATOR_SYSTEM = """당신은 은행 여신 동향 월간 보고서를 쓰는 애널리스트입니다.
@@ -185,27 +243,17 @@ def build_graph(tools: dict, model: ChatAnthropic):
     #   (최신 모델은 기본 방식인 '강제 도구 호출'을 지원하지 않아서, 경고 메시지가 권한 방식으로 변경)
     reviewer_model = model.with_structured_output(ReviewResult, method="json_schema")
 
-    # ── 노드 1: 데이터 수집 (LLM 없음, 코드가 MCP 도구를 정해진 순서로 호출) ──
+    # ── 노드 1: 데이터 수집 (LLM 없음) ──
+    # 실제 수집은 collect_facts가 하고, 노드는 결과를 상태에 넣기만 합니다
     async def collect_data(state: ReportState) -> ReportState:
-        base = parse_tool_result(await tools["find_common_base_month"].ainvoke({}))
-        if "error" in base:
-            raise RuntimeError(f"기준월을 정할 수 없습니다: {base}")
-        base_month = base["base_month"]
-
-        indicators = parse_tool_result(await tools["list_indicators"].ainvoke({}))
-
-        facts = []
-        for ind in indicators:
-            snap = parse_tool_result(
-                await tools["get_indicator_snapshot"].ainvoke(
-                    {"indicator_id": ind["indicator_id"], "base_month": base_month}
-                )
-            )
-            facts.append(format_fact(snap))
-
-        # 상태에 돌려준 값만 업데이트됩니다 (나머지 항목은 그대로 유지)
-        return {"base_month": base_month, "facts": facts, "revision_count": 0, "review_issues": []}
-
+        result = await collect_facts(tools, concurrent=True)
+        return {
+            "base_month": result["base_month"],
+            "facts": result["facts"],
+            "revision_count": 0,
+            "review_issues": [],
+        }
+    
     # ── 노드 2: 보고서 작성 (generator) ──
     async def generate(state: ReportState) -> ReportState:
         user_msg = (
@@ -275,7 +323,20 @@ async def main(mode: str) -> None:
             print(app.get_graph().draw_mermaid())
             return
 
-        # [모드 2] 실제 실행: 노드가 하나 끝날 때마다 진행 상황을 출력
+        # [모드 2] 수집 속도 비교 (LLM 호출 없음, 비용 0원)
+        # 같은 데이터를 순차 방식과 동시 방식으로 각각 수집해서 시간과 결과를 비교합니다
+        if mode == "collect":
+            sequential = await collect_facts(tools, concurrent=False)
+            concurrent = await collect_facts(tools, concurrent=True)
+            print(f"순차 수집: {sequential['elapsed']:.1f}초")
+            print(f"동시 수집: {concurrent['elapsed']:.1f}초")
+            print(f"단축률:   {(1 - concurrent['elapsed'] / sequential['elapsed']) * 100:.0f}%")
+            # 속도만 빨라지고 결과는 같아야 의미가 있으므로 결과도 비교합니다
+            same = sequential["facts"] == concurrent["facts"]
+            print(f"결과 동일: {'예 ✅' if same else '아니요 ❌'}")
+            return
+
+        # [모드 3] 실제 실행: 노드가 하나 끝날 때마다 진행 상황을 출력
         final: ReportState = {}
         async for update in app.astream({}, stream_mode="updates"):
             for node_name, output in update.items():
@@ -302,5 +363,6 @@ async def main(mode: str) -> None:
 
 if __name__ == "__main__":
     # python report_graph.py graph  → 그래프 구조만 확인 (비용 없음)
+    # python report_graph.py collect → 수집 속도 비교 (비용 없음)
     # python report_graph.py        → 보고서 생성 실행
     asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "run"))
