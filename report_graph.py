@@ -188,6 +188,13 @@ async def collect_facts(tools: dict, concurrent: bool = True) -> dict:
     else:
         snapshots = [await fetch_snapshot(ind) for ind in indicators]
 
+    # 조회 자체가 실패한 지표가 있으면 보고서를 만들지 않고 멈춥니다
+    # (일부 지표가 빠진 보고서를 모르고 내보내는 것보다 명확히 실패하는 편이 안전)
+    # 참고: '데이터 없음'은 실패가 아니라 정상 결과라서 error_type이 없습니다
+    failed = [snap for snap in snapshots if "error_type" in snap]
+    if failed:
+        raise RuntimeError(f"지표 조회에 실패했습니다: {[snap['error'] for snap in failed]}")
+
     return {
         "base_month": base_month,
         "facts": [format_fact(snap) for snap in snapshots],

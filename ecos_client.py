@@ -6,15 +6,27 @@ ecos_client.py
 - MCP 서버(server.py)는 "어떤 도구를 제공할지"에만 집중하고,
   "ECOS와 어떻게 통신하는지"는 이 파일이 전담합니다.
 - 나중에 API 주소나 오류 처리 방식이 바뀌어도 이 파일만 고치면 됩니다.
+
+오류 처리 원칙 (6일차 추가):
+- 일시적 장애(네트워크, 타임아웃, 서버 5xx) → 간격을 늘려가며 자동 재시도
+- 재시도해도 소용없는 오류(4xx, ECOS 오류 코드) → 바로 예외
+- 오류 메시지에 API 키가 섞이지 않도록 가림 처리
+- 출력은 print 대신 logging 사용
+  (MCP 서버는 표준 출력으로 통신하므로, print가 섞이면 프로토콜이 깨질 수 있음)
 """
 
+import logging
 import os
+import time
 
 import httpx
 from dotenv import load_dotenv
 
 # .env 파일에서 ECOS_API_KEY를 읽어옵니다
 load_dotenv()
+
+# 이 모듈 전용 로거 (기본 설정이면 표준 오류(stderr)로 출력되어 MCP 통신과 섞이지 않습니다)
+logger = logging.getLogger(__name__)
 
 # ECOS API 기본 주소
 BASE_URL = "https://ecos.bok.or.kr/api"
@@ -23,6 +35,14 @@ BASE_URL = "https://ecos.bok.or.kr/api"
 # (실제 응답에서 확인: {'RESULT': {'CODE': 'INFO-200', 'MESSAGE': '해당하는 데이터가 없습니다.'}})
 NO_DATA_CODE = "INFO-200"
 
+# 재시도 설정
+MAX_ATTEMPTS = 3            # 최대 시도 횟수 (처음 1번 + 재시도 2번)
+RETRY_BASE_SECONDS = 1.0    # 첫 재시도 전 대기 시간. 이후 2배씩 늘어남 (1초 → 2초)
+
+
+class EcosApiError(RuntimeError):
+    """ECOS가 오류 코드를 돌려준 경우 (키 오류, 잘못된 코드 등). 재시도해도 해결되지 않는 오류입니다."""
+
 
 def _get_api_key() -> str:
     """환경변수에서 ECOS 키를 꺼냅니다. 없으면 바로 오류를 내서 원인을 알기 쉽게 합니다."""
@@ -30,6 +50,51 @@ def _get_api_key() -> str:
     if not key:
         raise RuntimeError("ECOS_API_KEY가 설정되지 않았습니다. .env 파일을 확인하세요.")
     return key
+
+
+def _mask_key(text: str) -> str:
+    """오류 메시지 속 API 키를 '***'로 가립니다.
+
+    ECOS는 키가 URL 경로에 들어가서, 네트워크 오류 메시지에 URL이 찍히면 키가 노출됩니다.
+    이 메시지가 LLM이나 로그로 넘어가지 않도록 반드시 가린 뒤 내보냅니다.
+    """
+    key = os.getenv("ECOS_API_KEY")
+    return text.replace(key, "***") if key else text
+
+
+def _request_json(url: str) -> dict:
+    """URL을 호출해 JSON을 돌려줍니다. 일시적 장애면 간격을 늘려가며 재시도합니다."""
+    last_error: Exception | None = None
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            response = httpx.get(url, timeout=30)
+            response.raise_for_status()   # 4xx, 5xx면 HTTPStatusError 발생
+            return response.json()
+
+        except httpx.HTTPStatusError as e:
+            # 4xx(요청 자체가 잘못됨)는 다시 보내도 결과가 같으므로 재시도하지 않음
+            if e.response.status_code < 500:
+                raise EcosApiError(_mask_key(f"ECOS HTTP 오류 {e.response.status_code}")) from None
+            last_error = e   # 5xx(서버 일시 장애)는 재시도 대상
+
+        except httpx.TransportError as e:
+            # 타임아웃, 연결 실패 등 네트워크 문제 → 재시도 대상
+            last_error = e
+
+        # 마지막 시도가 아니면 잠깐 기다렸다가 다시 시도 (1초 → 2초)
+        if attempt < MAX_ATTEMPTS:
+            wait = RETRY_BASE_SECONDS * (2 ** (attempt - 1))
+            logger.warning(
+                "ECOS 요청 실패 (%d/%d회): %s → %.0f초 후 재시도",
+                attempt, MAX_ATTEMPTS, _mask_key(str(last_error)), wait,
+            )
+            time.sleep(wait)
+
+    # 모든 시도가 실패한 경우. 'from None'으로 원래 예외(키가 담긴 URL 포함 가능)를 이어 붙이지 않음
+    raise RuntimeError(
+        _mask_key(f"ECOS 요청이 {MAX_ATTEMPTS}회 모두 실패했습니다: {last_error}")
+    ) from None
 
 
 def fetch_series(
@@ -62,9 +127,7 @@ def fetch_series(
         f"{BASE_URL}/StatisticSearch/{_get_api_key()}/json/kr/1/1000/"
         f"{stat_code}/{cycle}/{start}/{end}/{item_path}"
     )
-    response = httpx.get(url, timeout=30)
-    response.raise_for_status()  # HTTP 오류(404, 500 등)면 여기서 예외 발생
-    data = response.json()
+    data = _request_json(url)
 
     # 정상: 'StatisticSearch' 안에 'row'가 있음
     if "StatisticSearch" in data:
@@ -74,11 +137,10 @@ def fetch_series(
     result = data.get("RESULT", {})
     if result.get("CODE") == NO_DATA_CODE:
         # 데이터가 없는 건 오류가 아니라 '결과 0건'으로 취급합니다
-        # (아직 공표 전인 달을 조회하는 경우 등. 에이전트가 판단할 수 있게 빈 리스트로 돌려줌)
         return []
 
-    # 그 밖의 경우(키 오류, 코드 오류 등)는 원인을 알 수 있게 응답 그대로 예외로 올립니다
-    raise RuntimeError(f"ECOS API 오류: {data}")
+    # 그 밖의 경우(키 오류, 코드 오류 등)는 재시도해도 소용없으므로 바로 알림
+    raise EcosApiError(_mask_key(f"ECOS API 오류: {result or data}"))
 
 
 def fetch_values(

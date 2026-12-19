@@ -18,6 +18,17 @@ from indicators import INDICATORS, Indicator
 # ─────────────────────────────────────────────
 # 날짜(연월) 계산 도우미
 # ─────────────────────────────────────────────
+def validate_month(yyyymm: str) -> None:
+    """'YYYYMM' 형식(예: '202609')인지 확인합니다. 아니면 ValueError로 이유를 알려줍니다.
+
+    LLM이 '2026-09', '9월' 같은 형식으로 넣을 수 있어서,
+    잘못된 형식이 계산 단계까지 내려가 엉뚱한 오류를 내기 전에 입구에서 막습니다.
+    """
+    if not (isinstance(yyyymm, str) and len(yyyymm) == 6 and yyyymm.isdigit()
+            and 1 <= int(yyyymm[4:]) <= 12):
+        raise ValueError(f"월 형식이 잘못되었습니다: '{yyyymm}'. 'YYYYMM' 형식(예: '202609')으로 입력하세요.")
+
+
 def shift_month(yyyymm: str, months: int) -> str:
     """'YYYYMM' 형식의 연월을 months만큼 앞뒤로 이동합니다.
 
@@ -118,6 +129,7 @@ def get_snapshot(indicator_id: str, base_month: str) -> dict:
 
     API는 한 번만 호출합니다 (기준월 12개월 전 ~ 기준월 구간을 한꺼번에 받음).
     """
+    validate_month(base_month)
     ind = get_indicator(indicator_id)
     values = fetch_values(
         ind.stat_code, ind.item_codes, "M", shift_month(base_month, -12), base_month
@@ -147,6 +159,8 @@ def get_snapshot(indicator_id: str, base_month: str) -> dict:
 
 def get_series(indicator_id: str, start: str, end: str) -> dict:
     """한 지표의 월별 시계열을 돌려줍니다. (추세 설명용)"""
+    validate_month(start)                 # ← 이 두 줄 추가
+    validate_month(end)
     ind = get_indicator(indicator_id)
     values = fetch_values(ind.stat_code, ind.item_codes, "M", start, end)
     return {"indicator_id": ind.id, "name": ind.name, "unit": ind.unit, "values": values}

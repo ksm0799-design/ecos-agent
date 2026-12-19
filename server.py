@@ -6,14 +6,39 @@ ECOS 금융지표 보고서 에이전트가 사용할 MCP 서버 (도구 계층)
 - 실제 계산은 report_data.py, ECOS 통신은 ecos_client.py가 합니다.
 - 각 도구의 docstring은 LLM이 읽고 "언제, 어떻게 쓸지" 판단하는 설명서라
   입력 형식과 반환 내용을 구체적으로 적었습니다.
+
+오류 처리 (6일차 추가):
+- 도구 안에서 예외가 나도 서버를 멈추지 않고, {"error", "error_type"} 형태로 돌려줍니다.
+  - invalid_input : 입력이 잘못됨 (없는 지표 id, 잘못된 월 형식) → LLM이 고쳐서 다시 호출 가능
+  - upstream_error: ECOS 장애나 키 오류 등 → 호출한 쪽에서 중단 여부를 판단
 """
+
+import logging
 
 from mcp.server import MCPServer
 
 import report_data
 from indicators import INDICATORS
 
+# 서버 로그는 표준 오류(stderr)로 출력됩니다 (표준 출력은 MCP 통신 전용)
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
 mcp = MCPServer("ecos-report-server")
+
+
+def _safe_call(func, *args) -> dict:
+    """도구 함수를 실행하고, 예외가 나면 오류 정보를 담은 dict로 바꿔서 돌려줍니다."""
+    try:
+        return func(*args)
+    except ValueError as e:
+        # 입력값 문제: 메시지에 '사용 가능한 id' 등 고칠 방법이 들어 있음
+        return {"error": str(e), "error_type": "invalid_input"}
+    except Exception as e:
+        # 그 밖의 문제(ECOS 장애, 키 오류 등): 서버 로그에 기록하고 오류 정보 반환
+        # (ecos_client에서 이미 API 키를 가린 메시지라 그대로 내보내도 안전)
+        logger.error("도구 실행 오류: %s", e)
+        return {"error": str(e), "error_type": "upstream_error"}
 
 
 @mcp.tool()
@@ -42,8 +67,9 @@ def find_common_base_month() -> dict:
 
     지표마다 공표 시점이 달라서, 보고서는 이 기준월 하나로 통일해 작성해야 합니다.
     반환: base_month('YYYYMM'), latest_by_indicator(지표별 최신 공표 월)
+    오류 시: error, error_type
     """
-    return report_data.find_common_base_month()
+    return _safe_call(report_data.find_common_base_month)
 
 
 @mcp.tool()
@@ -54,12 +80,13 @@ def get_indicator_snapshot(indicator_id: str, base_month: str) -> dict:
     - rate 지표: diff를 %p 변화로 서술 (예: 0.25%p 상승)
     - amount 지표: diff(금액)와 change_rate_pct(증감률 %)로 서술
     - mom 또는 yoy가 null이면 비교할 과거 데이터가 없다는 뜻입니다.
+    - error_type이 invalid_input이면 메시지를 보고 입력을 고쳐 다시 호출하세요.
 
     Args:
         indicator_id: list_indicators로 확인한 지표 id (예: "base_rate")
         base_month: 기준월 'YYYYMM' 형식 (예: "202609")
     """
-    return report_data.get_snapshot(indicator_id, base_month)
+    return _safe_call(report_data.get_snapshot, indicator_id, base_month)
 
 
 @mcp.tool()
@@ -71,7 +98,7 @@ def get_indicator_series(indicator_id: str, start: str, end: str) -> dict:
         start: 시작 월 'YYYYMM' (예: "202601")
         end: 종료 월 'YYYYMM' (예: "202609")
     """
-    return report_data.get_series(indicator_id, start, end)
+    return _safe_call(report_data.get_series, indicator_id, start, end)
 
 
 @mcp.tool()
@@ -88,6 +115,7 @@ def calc_change_rate(previous: float, current: float) -> dict:
     if previous == 0:
         return {
             "error": "기준값(previous)이 0이라 증감률을 계산할 수 없습니다.",
+            "error_type": "invalid_input",
             "previous": previous,
             "current": current,
         }
