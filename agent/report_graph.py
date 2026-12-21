@@ -147,12 +147,18 @@ def _message_text(message) -> str:
 # 그래프 노드 안에 두지 않고 따로 뺀 이유:
 #   - LLM 없이 수집만 실행해서 속도를 측정하거나 테스트할 수 있게 하려고
 #   - 그래프 노드(collect_data)는 이 함수를 호출만 합니다
-async def collect_facts(tools: dict, concurrent: bool = True) -> dict:
+async def collect_facts(
+    tools: dict,
+    concurrent: bool = True,
+    base_month: str | None = None,
+) -> dict:
     """MCP 도구로 기준월과 지표 스냅샷을 모아 '확정 수치' 문장으로 만듭니다.
 
     Args:
         tools: {도구 이름: MCP 도구}
         concurrent: True면 서로 독립적인 조회를 동시에(asyncio.gather), False면 하나씩 순서대로
+        base_month: 기준월을 직접 지정할 때 'YYYYMM'. 생략하면 공통 기준월을 자동으로 찾습니다.
+                    (평가에서 여러 기준월로 보고서를 만들어 볼 때 사용)
 
     Returns:
         {"base_month": 기준월, "facts": 확정 수치 문장 리스트, "elapsed": 걸린 시간(초)}
@@ -160,20 +166,25 @@ async def collect_facts(tools: dict, concurrent: bool = True) -> dict:
     start = time.perf_counter()  # 시간 측정 시작
 
     # ── 1단계: 기준월과 지표 목록 ──
-    # 두 조회는 서로의 결과가 필요 없으므로 동시에 요청할 수 있습니다
-    if concurrent:
-        base_raw, indicators_raw = await asyncio.gather(
-            tools["find_common_base_month"].ainvoke({}),
-            tools["list_indicators"].ainvoke({}),
-        )
+    if base_month is None:
+        # 기준월을 자동으로 찾는 경우: 두 조회는 서로 독립적이라 동시에 요청 가능
+        if concurrent:
+            base_raw, indicators_raw = await asyncio.gather(
+                tools["find_common_base_month"].ainvoke({}),
+                tools["list_indicators"].ainvoke({}),
+            )
+        else:
+            base_raw = await tools["find_common_base_month"].ainvoke({})
+            indicators_raw = await tools["list_indicators"].ainvoke({})
+
+        base = parse_tool_result(base_raw)
+        if "error" in base:
+            raise RuntimeError(f"기준월을 정할 수 없습니다: {base}")
+        base_month = base["base_month"]
     else:
-        base_raw = await tools["find_common_base_month"].ainvoke({})
+        # 기준월을 직접 지정한 경우: 기준월 찾기를 건너뛰고 지표 목록만 조회
         indicators_raw = await tools["list_indicators"].ainvoke({})
 
-    base = parse_tool_result(base_raw)
-    if "error" in base:
-        raise RuntimeError(f"기준월을 정할 수 없습니다: {base}")
-    base_month = base["base_month"]
     indicators = parse_tool_result(indicators_raw)
 
     # ── 2단계: 지표별 스냅샷 ──
@@ -273,7 +284,8 @@ def build_graph(tools: dict, model: ChatAnthropic):
     # ── 노드 1: 데이터 수집 (LLM 없음) ──
     # 실제 수집은 collect_facts가 하고, 노드는 결과를 상태에 넣기만 합니다
     async def collect_data(state: ReportState) -> ReportState:
-        result = await collect_facts(tools, concurrent=True)
+        # 그래프를 시작할 때 base_month를 넣어주면 그 달로, 없으면 공통 기준월을 자동으로
+        result = await collect_facts(tools, concurrent=True, base_month=state.get("base_month"))
         return {
             "base_month": result["base_month"],
             "facts": result["facts"],
