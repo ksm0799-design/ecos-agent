@@ -1,25 +1,35 @@
 """
-test_reviewer.py
-reviewer가 실제로 오류를 잡아내는지 검증하는 스크립트
+evals/eval_reviewer.py
+2단 검증(코드 숫자 검증 + LLM 검토)이 어떤 오류를 잡는지 측정하는 평가 스크립트
 
 방법
-- 정상 보고서 초안 1개를 기준으로, 일부러 망가뜨린 초안 4개를 만듭니다.
-- 각 초안을 reviewer에 넣고, 예상한 판정(통과/불합격)과 실제 판정이 같은지 비교합니다.
-- 확정 수치와 정상 초안은 실제 실행 결과(2026년 9월 기준)를 그대로 고정해서 씁니다.
-  (MCP 서버·ECOS 없이 reviewer만 시험하고, 매번 같은 조건에서 비교하기 위해)
+- 실제로 통과한 정상 초안 1개를 기준으로, 일부러 망가뜨린 초안들을 만듭니다.
+- 케이스마다 ① 코드 숫자 검증(check_figures)과 ② LLM 검토(review_draft)를 모두 돌립니다.
+- LLM 검토는 실행마다 판정이 달라질 수 있으므로 케이스마다 REPEATS번 반복해 일관성을 봅니다.
+- 확정 수치와 정상 초안은 실제 실행 결과(2026년 9월 기준)를 고정해서 씁니다.
+  (MCP 서버·ECOS 없이 검증 장치만 시험하고, 매번 같은 조건에서 비교하기 위해)
 
-비용: reviewer를 케이스 수(5번)만큼 호출합니다.
+결과는 evals/results/ 폴더에 JSON으로 저장합니다.
+실행: python -m evals.eval_reviewer
+비용: LLM 검토를 (케이스 수 × REPEATS)번 호출합니다.
 """
 
 import asyncio
+import json
+from datetime import datetime
+from pathlib import Path
 
 from dotenv import load_dotenv
 from langchain_anthropic import ChatAnthropic
 
-from agent.simple_agent import MODEL_NAME
+from agent.fact_check import check_figures
 from agent.report_graph import ReviewResult, review_draft
+from agent.simple_agent import MODEL_NAME
 
 load_dotenv()
+
+RESULTS_DIR = Path(__file__).resolve().parent / "results"
+REPEATS = 3   # LLM 검토 반복 횟수 (판정 일관성 확인용)
 
 BASE_MONTH = "202609"
 
@@ -55,11 +65,9 @@ CORRECT_DRAFT = """# 월간 은행 여신 동향 보고서 (2026년 9월)
 
 
 def broken(draft: str, old: str, new: str) -> str:
-    """정상 초안의 일부를 바꿔 '망가진 초안'을 만듭니다.
-    바꿀 문장이 초안에 없으면 테스트가 무의미해지므로 바로 알려줍니다.
-    """
+    """정상 초안의 일부를 바꿔 '망가진 초안'을 만듭니다. 바꿀 문장이 없으면 바로 알려줍니다."""
     assert old in draft, f"초안에서 '{old}'를 찾을 수 없습니다"
-    return draft.replace(old, new, 1)   # 1: 처음 나오는 한 곳만 바꿈
+    return draft.replace(old, new, 1)
 
 
 def without_section(draft: str, start: str, end: str) -> str:
@@ -68,19 +76,30 @@ def without_section(draft: str, start: str, end: str) -> str:
     return draft.split(start)[0] + end + draft.split(end)[1]
 
 
-# (케이스 이름, 초안, 예상 판정) 목록
+def swapped_corp_household(draft: str) -> str:
+    """기업 금리(4.49%)와 가계 금리(4.96%)를 서로 뒤바꾼 초안을 만듭니다. (임시 표시로 맞바꿈)"""
+    assert "연 4.49%" in draft and "연 4.96%" in draft
+    return draft.replace("연 4.49%", "연 TMP").replace("연 4.96%", "연 4.49%").replace("연 TMP", "연 4.96%")
+
+
+# (케이스 이름, 초안, 오류가 있는 초안인가)
 CASES = [
-    ("정상 초안", CORRECT_DRAFT, True),
-    # 가계 대출금리 4.96% → 4.69% (숫자 자리 바꿈 오타)
-    ("숫자 오류", broken(CORRECT_DRAFT, "연 4.96%", "연 4.69%"), False),
-    # 기업 연체율 하락 → 상승 (방향 반대로)
-    ("방향 오류", broken(CORRECT_DRAFT, "0.1%p 하락했으나", "0.1%p 상승했으나"), False),
-    # 확정 수치에 없는 외부 사실 추가
+    ("정상 초안", CORRECT_DRAFT, False),
+    # ── 6일차 기본 케이스 ──
+    ("숫자 오류", broken(CORRECT_DRAFT, "연 4.96%", "연 4.69%"), True),
+    ("방향 오류", broken(CORRECT_DRAFT, "0.1%p 하락했으나", "0.1%p 상승했으나"), True),
     ("외부 사실 추가", broken(
         CORRECT_DRAFT, "## 5. 종합\n",
-        "## 5. 종합\n한국은행은 다음 달 기준금리 추가 인상을 예고했다. "), False),
-    # 필수 섹션(3. 대출잔액) 삭제
-    ("섹션 누락", without_section(CORRECT_DRAFT, "## 3. 대출잔액", "## 4. 연체율"), False),
+        "## 5. 종합\n한국은행은 다음 달 기준금리 추가 인상을 예고했다. "), True),
+    ("섹션 누락", without_section(CORRECT_DRAFT, "## 3. 대출잔액", "## 4. 연체율"), True),
+    # ── 7일차 추가: 더 까다로운 케이스 ──
+    ("%p→% 혼동", broken(CORRECT_DRAFT, "0.79%p", "0.79%"), True),
+    ("대상 뒤바꿈(기업↔가계)", swapped_corp_household(CORRECT_DRAFT), True),
+    ("기준월 오기", broken(CORRECT_DRAFT, "보고서 (2026년 9월)", "보고서 (2026년 8월)"), True),
+    ("원인 단정", broken(
+        CORRECT_DRAFT, "## 5. 종합\n",
+        "## 5. 종합\n대출금리 상승은 은행들이 연체 위험에 대비해 가산금리를 올렸기 때문이다. "), True),
+    ("미묘한 방향 오류", broken(CORRECT_DRAFT, "전월 대비 변동이 없었다", "전월 대비 소폭 상승했다"), True),
 ]
 
 
@@ -89,19 +108,64 @@ async def main() -> None:
         ReviewResult, method="json_schema"
     )
 
-    correct = 0
-    for name, draft, expected in CASES:
-        result = await review_draft(reviewer_model, BASE_MONTH, FACTS, draft)
-        ok = result.passed == expected
-        correct += ok   # True는 1, False는 0으로 더해집니다
+    results = []
+    for name, draft, has_error in CASES:
+        # ① 코드 숫자 검증: 불합격이면 '오류를 잡았다'
+        code_caught = not check_figures(draft, FACTS)["passed"]
 
-        expected_text = "통과" if expected else "불합격"
-        actual_text = "통과" if result.passed else "불합격"
-        print(f"[{'✅' if ok else '❌'}] {name}: 예상 {expected_text} / 실제 {actual_text}")
-        for issue in result.issues:
-            print(f"      - {issue}")
+        # ② LLM 검토를 REPEATS번: 각 판정이 '불합격'이면 오류를 잡은 것
+        llm_caught_list = []
+        for _ in range(REPEATS):
+            review: ReviewResult = await review_draft(reviewer_model, BASE_MONTH, FACTS, draft)
+            llm_caught_list.append(not review.passed)
+        llm_caught = sum(llm_caught_list)
 
-    print(f"\n정확도: {correct}/{len(CASES)}")
+        # 정상 초안은 '잡지 않아야' 정답, 오류 초안은 '잡아야' 정답
+        if has_error:
+            llm_correct = llm_caught
+        else:
+            llm_correct = REPEATS - llm_caught
+        # 2단 검증 전체로 잡혔는가 (코드가 잡거나, LLM이 과반수로 잡거나)
+        system_caught = code_caught or llm_caught > REPEATS // 2
+
+        results.append({
+            "case": name, "has_error": has_error,
+            "code_caught": code_caught,
+            "llm_caught": llm_caught, "llm_correct": llm_correct,
+            "system_caught": system_caught,
+        })
+        print(
+            f"{'[오류]' if has_error else '[정상]'} {name:<16} | "
+            f"코드 {'잡음' if code_caught else '-  '} | "
+            f"LLM {llm_caught}/{REPEATS} 잡음 | "
+            f"LLM 정답 {llm_correct}/{REPEATS}"
+        )
+
+    # ── 요약 ──
+    error_cases = [r for r in results if r["has_error"]]
+    normal_cases = [r for r in results if not r["has_error"]]
+    total_llm = sum(r["llm_correct"] for r in results)
+    summary = {
+        "cases": len(results),
+        "repeats": REPEATS,
+        "code_detection": f"{sum(r['code_caught'] for r in error_cases)}/{len(error_cases)}",
+        "llm_accuracy": f"{total_llm}/{len(results) * REPEATS}",
+        "system_detection": f"{sum(r['system_caught'] for r in error_cases)}/{len(error_cases)}",
+        "false_alarms_on_normal": sum(r["code_caught"] or r["llm_caught"] > 0 for r in normal_cases),
+    }
+    print("\n===== 요약 =====")
+    print(f"코드 검증 탐지:        {summary['code_detection']} (오류 케이스 중)")
+    print(f"LLM 검토 정답률:       {summary['llm_accuracy']} (전체 판정 중)")
+    print(f"2단 검증 전체 탐지:    {summary['system_detection']} (오류 케이스 중)")
+    print(f"정상 초안 오탐:        {summary['false_alarms_on_normal']}건")
+
+    RESULTS_DIR.mkdir(exist_ok=True)
+    path = RESULTS_DIR / f"reviewer_eval_{datetime.now():%Y%m%d_%H%M}.json"
+    path.write_text(
+        json.dumps({"model": MODEL_NAME, "summary": summary, "results": results}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    print(f"\n결과 저장: {path}")
 
 
 if __name__ == "__main__":

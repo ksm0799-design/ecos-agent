@@ -1,0 +1,93 @@
+{
+  "model": "claude-sonnet-5-5",
+  "summary": {
+    "cases": 10,
+    "repeats": 3,
+    "code_detection": "2/9",
+    "llm_accuracy": "30/30",
+    "system_detection": "9/9",
+    "false_alarms_on_normal": 0
+  },
+  "results": [
+    {
+      "case": "정상 초안",
+      "has_error": false,
+      "code_caught": false,
+      "llm_caught": 0,
+      "llm_correct": 3,
+      "system_caught": false
+    },
+    {
+      "case": "숫자 오류",
+      "has_error": true,
+      "code_caught": true,
+      "llm_caught": 3,
+      "llm_correct": 3,
+      "system_caught": true
+    },
+    {
+      "case": "방향 오류",
+      "has_error": true,
+      "code_caught": false,
+      "llm_caught": 3,
+      "llm_correct": 3,
+      "system_caught": true
+    },
+    {
+      "case": "외부 사실 추가",
+      "has_error": true,
+      "code_caught": false,
+      "llm_caught": 3,
+      "llm_correct": 3,
+      "system_caught": true
+    },
+    {
+      "case": "섹션 누락",
+      "has_error": true,
+      "code_caught": false,
+      "llm_caught": 3,
+      "llm_correct": 3,
+      "system_caught": true
+    },
+    {
+      "case": "%p→% 혼동",
+      "has_error": true,
+      "code_caught": true,
+      "llm_caught": 3,
+      "llm_correct": 3,
+      "system_caught": true
+    },
+    {
+      "case": "대상 뒤바꿈(기업↔가계)",
+      "has_error": true,
+      "code_caught": false,
+      "llm_caught": 3,
+      "llm_correct": 3,
+      "system_caught": true
+    },
+    {
+      "case": "기준월 오기",
+      "has_error": true,
+      "code_caught": false,
+      "llm_caught": 3,
+      "llm_correct": 3,
+      "system_caught": true
+    },
+    {
+      "case": "원인 단정",
+      "has_error": true,
+      "code_caught": false,
+      "llm_caught": 3,
+      "llm_correct": 3,
+      "system_caught": true
+    },
+    {
+      "case": "미묘한 방향 오류",
+      "has_error": true,
+      "code_caught": false,
+      "llm_caught": 3,
+      "llm_correct": 3,
+      "system_caught": true
+    }
+  ]
+}
