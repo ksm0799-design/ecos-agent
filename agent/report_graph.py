@@ -9,9 +9,9 @@ report_graph.py
 - 데이터는 여전히 MCP 서버(server.py)의 도구를 통해 가져옵니다.
 
 그래프 구조
-  START → collect_data → generate → review ─(통과)→ END
-                              ▲          │
-                              └─(불합격)─┘   (최대 MAX_REVISIONS번 재작성)
+  START → collect_data → generate → check_numbers ─(통과)→ review ─(통과)→ END
+                              ▲             │(불합격)          │(불합격)
+                              └─────────────┴──────────────────┘   (최대 MAX_REVISIONS번 재작성)
 """
 
 import asyncio
@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 # 4일차에 만든 MCP 서버 실행 설정을 그대로 재사용합니다
 from agent.simple_agent import MODEL_NAME, build_mcp_config
+from agent.fact_check import check_figures
 
 load_dotenv()
 
@@ -46,7 +47,9 @@ class ReportState(TypedDict, total=False):
     review_passed: bool        # reviewer 판정 결과
     review_issues: list[str]   # reviewer가 지적한 문제 목록 (재작성할 때 generator에 전달)
     revision_count: int        # 불합격 받은 횟수
-
+    numbers_passed: bool       # 코드 기반 숫자 검증 결과
+    coverage: float            # 확정 수치 중 초안에 들어간 숫자 비율 (0.0 ~ 1.0)    
+    
 
 # reviewer의 답을 정해진 형식(합격 여부 + 지적 목록)으로 받기 위한 틀
 # 자유 문장으로 받으면 "통과인지 아닌지"를 코드가 판단하기 어려워서, 구조화된 출력으로 받습니다
@@ -292,6 +295,28 @@ def build_graph(tools: dict, model: ChatAnthropic):
         response = await model.ainvoke([("system", GENERATOR_SYSTEM), ("human", user_msg)])
         return {"draft": _message_text(response)}
 
+    # ── 노드 2-1: 숫자 검증 (LLM 없음, 코드로 대조) ──
+    # 확정 수치에 없는 숫자가 있으면 LLM 검토까지 가지 않고 바로 재작성으로 돌려보냅니다
+    async def check_numbers(state: ReportState) -> ReportState:
+        result = check_figures(state["draft"], state["facts"])
+        update: ReportState = {
+            "numbers_passed": result["passed"],
+            "coverage": result["coverage"],
+        }
+        if not result["passed"]:
+            # 지적 사항은 reviewer와 같은 자리(review_issues)에 넣어서 generator가 그대로 받게 함
+            update["review_issues"] = result["issues"]
+            update["revision_count"] = state["revision_count"] + 1
+        return update
+
+    # ── 분기: 숫자 검증 결과에 따라 LLM 검토로 갈지, 다시 쓸지 결정 ──
+    def route_after_numbers(state: ReportState) -> str:
+        if state["numbers_passed"]:
+            return "review"
+        if state["revision_count"] > MAX_REVISIONS:
+            return "end"
+        return "revise"    
+    
     # ── 노드 3: 검토 (reviewer) ──
     # 실제 검토는 review_draft가 하고, 노드는 결과를 상태에 반영만 합니다
     async def review(state: ReportState) -> ReportState:
@@ -317,12 +342,20 @@ def build_graph(tools: dict, model: ChatAnthropic):
     graph = StateGraph(ReportState)
     graph.add_node("collect_data", collect_data)
     graph.add_node("generate", generate)
+    graph.add_node("check_numbers", check_numbers)
     graph.add_node("review", review)
 
     graph.add_edge(START, "collect_data")
     graph.add_edge("collect_data", "generate")
-    graph.add_edge("generate", "review")
-    graph.add_conditional_edges("review", route_after_review, {"revise": "generate", "end": END})
+    graph.add_edge("generate", "check_numbers")      # 작성 후 먼저 코드로 숫자 검증
+    graph.add_conditional_edges(
+        "check_numbers", route_after_numbers,
+        {"review": "review", "revise": "generate", "end": END},
+    )
+    graph.add_conditional_edges(
+        "review", route_after_review,
+        {"revise": "generate", "end": END},
+    )
 
     return graph.compile()
 
@@ -367,6 +400,13 @@ async def main(mode: str) -> None:
                         print(f"   {fact}")
                 elif node_name == "generate":
                     print(f"\n[작성 완료] 초안 {final.get('revision_count', 0) + 1}번째")
+                elif node_name == "check_numbers":
+                    if output["numbers_passed"]:
+                        print(f"[숫자 검증] 통과 ✅ (확정 수치 포함률 {output['coverage']:.0%})")
+                    else:
+                        print(f"[숫자 검증] 불합격 ❌ 지적 {len(output['review_issues'])}건")
+                        for issue in output["review_issues"]:
+                            print(f"   - {issue}")
                 elif node_name == "review":
                     if output["review_passed"]:
                         print("[검토] 통과 ✅")
