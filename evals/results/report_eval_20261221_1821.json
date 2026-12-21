@@ -1,0 +1,45 @@
+{
+  "model": "claude-sonnet-5-5",
+  "summary": {
+    "runs": 3,
+    "final_pass_rate": 1.0,
+    "first_try_pass_rate": 1.0,
+    "avg_drafts": 1.0,
+    "total_number_fails": 0,
+    "total_review_fails": 0,
+    "avg_coverage": 1.0,
+    "avg_seconds": 12.8
+  },
+  "runs": [
+    {
+      "drafts": 1,
+      "number_fails": 0,
+      "review_fails": 0,
+      "coverage": 1.0,
+      "passed": true,
+      "issues": [],
+      "seconds": 14.2,
+      "first_try_pass": true
+    },
+    {
+      "drafts": 1,
+      "number_fails": 0,
+      "review_fails": 0,
+      "coverage": 1.0,
+      "passed": true,
+      "issues": [],
+      "seconds": 11.8,
+      "first_try_pass": true
+    },
+    {
+      "drafts": 1,
+      "number_fails": 0,
+      "review_fails": 0,
+      "coverage": 1.0,
+      "passed": true,
+      "issues": [],
+      "seconds": 12.5,
+      "first_try_pass": true
+    }
+  ]
+}
