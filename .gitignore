@@ -8,3 +8,9 @@
 
 # 파이썬이 실행하면서 자동으로 만드는 캐시 파일
 __pycache__/
+
+# 용도별 키 파일 (예: .env.server)도 Git에서 제외
+.env.*
+
+# 단, 나중에 만들 견본 파일(.env.example)은 키가 없으니 올려도 됨
+!.env.example
