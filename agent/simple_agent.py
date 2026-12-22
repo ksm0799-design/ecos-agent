@@ -14,6 +14,7 @@ generator / reviewer 흐름은 5일차에 LangGraph로 직접 설계합니다.
 """
 
 import asyncio
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -36,24 +37,29 @@ MODEL_NAME = "claude-sonnet-5-5"
 
 
 def build_mcp_config() -> dict:
-    """에이전트가 MCP 서버를 어떻게 실행할지 정하는 설정을 만듭니다.
+    """에이전트가 MCP 서버에 어떻게 연결할지 정하는 설정을 만듭니다.
 
-    Inspector에서 확인한 것과 같은 방식('mcp run server.py')으로 서버를 띄웁니다.
-    - mcp 명령어는 가상환경(.venv\\Scripts)에 설치된 것을 찾아 씁니다.
-      (가상환경이 켜진 상태여야 찾을 수 있습니다)
-    - server.py는 절대경로로 넘겨서, 어느 폴더에서 실행해도 같은 파일을 쓰게 합니다.
+    두 가지 방식을 환경변수로 고릅니다.
+    1) HTTP 방식: MCP_SERVER_URL이 있으면, 이미 떠 있는 MCP 서버(로컬 또는 Docker)에 주소로 접속
+       예) MCP_SERVER_URL=http://127.0.0.1:8000/mcp
+    2) stdio 방식: 없으면, 에이전트가 MCP 서버를 하위 프로세스로 직접 실행 (4일차부터 쓰던 방식)
     """
+    server_url = os.getenv("MCP_SERVER_URL")
+    if server_url:
+        # url이 있으면 HTTP 방식으로 판단합니다
+        return {"mcpServers": {"ecos": {"url": server_url}}}
+
+    # ── stdio 방식 (기존) ──
+    # mcp 명령어는 가상환경(.venv\Scripts)에 설치된 것을 찾아 씁니다
     mcp_cli = shutil.which("mcp")
     if mcp_cli is None:
         raise SystemExit("mcp 명령어를 찾지 못했습니다. 가상환경(.venv)이 켜져 있는지 확인하세요.")
 
     return {
         "mcpServers": {
-            # "ecos"는 이 서버를 부르는 이름 (여러 서버를 연결할 때 구분용)
             "ecos": {
                 "command": mcp_cli,
                 "args": ["run", str(PROJECT_ROOT / "mcp_server" / "server.py")],
-                # transport를 따로 적지 않으면 command가 있으니 stdio로 자동 판단합니다
             }
         }
     }

@@ -14,6 +14,7 @@ ECOS 금융지표 보고서 에이전트가 사용할 MCP 서버 (도구 계층)
 """
 
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -32,6 +33,12 @@ from mcp_server.indicators import INDICATORS   # noqa: E402
 
 # 서버 로그는 표준 오류(stderr)로 출력됩니다 (표준 출력은 MCP 통신 전용)
 logging.basicConfig(level=logging.INFO)
+# httpx와 그 하위 라이브러리(httpcore)는 INFO 단계에서 '요청 주소 전체'를 로그로 남깁니다.
+# ECOS는 API 키가 주소 경로에 들어가므로, 이대로 두면 키가 로그에 그대로 노출됩니다.
+# 그래서 이 두 라이브러리는 경고(WARNING) 이상만 기록하도록 낮춥니다.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
 logger = logging.getLogger(__name__)
 
 mcp = MCPServer("ecos-report-server")
@@ -136,3 +143,25 @@ def calc_change_rate(previous: float, current: float) -> dict:
         "diff": round(diff, 4),
         "change_rate_pct": round(diff / abs(previous) * 100, 2),
     }
+
+
+# ─────────────────────────────────────────────
+# 직접 실행할 때의 진입점
+# ─────────────────────────────────────────────
+# 실행 방법
+#   python -m mcp_server.server        → stdio 방식 (에이전트가 하위 프로세스로 띄울 때와 같은 방식)
+#   python -m mcp_server.server http   → HTTP 서비스로 실행 (기본 주소 http://127.0.0.1:8000/mcp)
+#
+# 참고: 'mcp run mcp_server/server.py'로 실행하면 이 블록은 실행되지 않고,
+#       mcp 명령어가 파일 안의 mcp 객체를 찾아서 stdio로 띄웁니다. (기존 방식 그대로 동작)
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "http":
+        mcp.run(
+            transport="streamable-http",
+            # 환경변수로 바꿀 수 있게 하고, 없으면 공식 기본값 사용
+            # (Docker에서는 컨테이너 밖에서 접속할 수 있도록 MCP_HOST를 0.0.0.0으로 바꿀 예정)
+            host=os.getenv("MCP_HOST", "127.0.0.1"),
+            port=int(os.getenv("MCP_PORT", "8000")),
+        )
+    else:
+        mcp.run()  # 인자가 없으면 stdio
